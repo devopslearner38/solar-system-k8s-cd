@@ -1,0 +1,112 @@
+name: Release Cut & Promotion
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Release version (e.g., 1.0.0)'
+        required: true
+        type: string
+
+jobs:
+  cut-release-branch:
+    name: Cut Release Branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      branch_name: ${{ steps.cut.outputs.branch_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - id: cut
+        run: |
+          BRANCH_NAME="release/${{ inputs.release_version }}"
+          git checkout -b "$BRANCH_NAME"
+          git push origin "$BRANCH_NAME"
+          echo "branch_name=$BRANCH_NAME" >> "$GITHUB_OUTPUT"
+
+  test-and-build-release:
+    name: Test & Build Release Image
+    needs: cut-release-branch
+    runs-on: ubuntu-latest
+    services:
+      mongo-db:
+        image: siddharth67/mongo-db:non-prod
+        ports:
+          - 27017:27017
+    env:
+      MONGO_URI: 'mongodb://localhost:27017/superData'
+      MONGO_USERNAME: non-prod-user
+      MONGO_PASSWORD: non-prod-password
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cut-release-branch.outputs.branch_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+      - run: npm ci
+      - run: npm test
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ vars.DOCKERHUB_USERNAME }}/solar-system:${{ inputs.release_version }}
+
+  deploy-to-release:
+    name: Deploy to Release
+    needs: [cut-release-branch, test-and-build-release]
+    runs-on: self-hosted
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cut-release-branch.outputs.branch_name }}
+      - name: Deploy to Release Namespace
+        run: |
+          IMAGE="${{ vars.DOCKERHUB_USERNAME }}/solar-system:${{ inputs.release_version }}"
+          kubectl apply -f k8s/mongodb.yaml --namespace=${{ vars.NAMESPACE }}
+          kubectl apply -f k8s/solar-system.yaml --namespace=${{ vars.NAMESPACE }}
+          kubectl set image deployment/solar-system solar-system=$IMAGE --namespace=${{ vars.NAMESPACE }}
+          kubectl rollout status deployment/solar-system --namespace=${{ vars.NAMESPACE }} --timeout=120s
+
+  deploy-to-staging:
+    name: Deploy to Staging
+    needs: [cut-release-branch, deploy-to-release]
+    runs-on: self-hosted
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cut-release-branch.outputs.branch_name }}
+      - name: Deploy to Staging Namespace
+        run: |
+          IMAGE="${{ vars.DOCKERHUB_USERNAME }}/solar-system:${{ inputs.release_version }}"
+          kubectl apply -f k8s/mongodb.yaml --namespace=${{ vars.NAMESPACE }}
+          kubectl apply -f k8s/solar-system.yaml --namespace=${{ vars.NAMESPACE }}
+          kubectl set image deployment/solar-system solar-system=$IMAGE --namespace=${{ vars.NAMESPACE }}
+          kubectl rollout status deployment/solar-system --namespace=${{ vars.NAMESPACE }} --timeout=120s
+
+  deploy-to-production:
+    name: Deploy to Production
+    needs: [cut-release-branch, deploy-to-staging]
+    runs-on: self-hosted
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cut-release-branch.outputs.branch_name }}
+      - name: Deploy to Production Namespace
+        run: |
+          IMAGE="${{ vars.DOCKERHUB_USERNAME }}/solar-system:${{ inputs.release_version }}"
+          kubectl apply -f k8s/mongodb.yaml --namespace=${{ vars.NAMESPACE }}
+          kubectl apply -f k8s/solar-system.yaml --namespace=${{ vars.NAMESPACE }}
+          kubectl set image deployment/solar-system solar-system=$IMAGE --namespace=${{ vars.NAMESPACE }}
+          kubectl rollout status deployment/solar-system --namespace=${{ vars.NAMESPACE }} --timeout=120s

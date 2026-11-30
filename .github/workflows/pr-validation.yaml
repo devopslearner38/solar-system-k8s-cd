@@ -76,11 +76,12 @@ jobs:
           tags: solar-system:pr-${{ github.sha }}
       - name: Smoke Test Container /live Endpoint
         run: |
-          docker run --name solar-system-test --network host -d \
+          docker run --name solar-system-test \
+            --network host -d \
             -e MONGO_URI='mongodb://localhost:27017/superData' \
             -e MONGO_USERNAME=non-prod-user \
             -e MONGO_PASSWORD=non-prod-password \
             solar-system:pr-${{ github.sha }}
           sleep 3
-          wget -q -O - http://127.0.0 | grep live
+          wget -q -O - 127.0.0.1:3000/live | grep live
 

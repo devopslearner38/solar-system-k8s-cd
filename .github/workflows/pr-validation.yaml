@@ -61,6 +61,11 @@ jobs:
     name: Verify Docker Build & Health
     needs: [unit-testing, code-coverage]
     runs-on: ubuntu-latest
+    services:
+      mongo-db:
+        image: siddharth67/mongo-db:non-prod
+        ports:
+          - 27017:27017
     steps:
       - uses: actions/checkout@v4
       - uses: docker/build-push-action@v6
@@ -71,10 +76,11 @@ jobs:
           tags: solar-system:pr-${{ github.sha }}
       - name: Smoke Test Container /live Endpoint
         run: |
-          docker run --name solar-system-test -d -p 3000:3000 \
+          docker run --name solar-system-test --network host -d \
             -e MONGO_URI='mongodb://localhost:27017/superData' \
             -e MONGO_USERNAME=non-prod-user \
             -e MONGO_PASSWORD=non-prod-password \
             solar-system:pr-${{ github.sha }}
           sleep 3
           wget -q -O - http://127.0.0 | grep live
+

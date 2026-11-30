@@ -1,0 +1,52 @@
+name: Continuous Deployment to QA
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  test-build-push-qa:
+    name: Test, Build & Push QA Image
+    runs-on: ubuntu-latest
+    services:
+      mongo-db:
+        image: siddharth67/mongo-db:non-prod
+        ports:
+          - 27017:27017
+    env:
+      MONGO_URI: 'mongodb://localhost:27017/superData'
+      MONGO_USERNAME: non-prod-user
+      MONGO_PASSWORD: non-prod-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+      - run: npm ci
+      - run: npm test
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ vars.DOCKERHUB_USERNAME }}/solar-system:qa-${{ github.sha }}
+
+  deploy-to-qa:
+    name: Deploy to QA Namespace
+    needs: test-build-push-qa
+    runs-on: self-hosted
+    environment: qa
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply Manifests & Rollout to QA
+        run: |
+          IMAGE="${{ vars.DOCKERHUB_USERNAME }}/solar-system:qa-${{ github.sha }}"
+          kubectl apply -f k8s/mongodb.yaml --namespace=${{ vars.NAMESPACE }}
+          kubectl apply -f k8s/solar-system.yaml --namespace=${{ vars.NAMESPACE }}
+          kubectl set image deployment/solar-system solar-system=$IMAGE --namespace=${{ vars.NAMESPACE }}
+          kubectl rollout status deployment/solar-system --namespace=${{ vars.NAMESPACE }} --timeout=120s
